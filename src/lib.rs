@@ -17,6 +17,8 @@ use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+pub mod sieve;
+
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
@@ -28,6 +30,7 @@ pub enum Error {
     InvalidCoordinate(String),
     InvalidUniverse(String),
     Medium(String),
+    Sieve(sieve::Rejection),
 }
 
 impl fmt::Display for Error {
@@ -38,6 +41,7 @@ impl fmt::Display for Error {
             Error::InvalidCoordinate(s) => write!(f, "invalid coordinate: {}", s),
             Error::InvalidUniverse(s) => write!(f, "invalid universe (want L.Sh.S): {}", s),
             Error::Medium(s) => write!(f, "medium error: {}", s),
+            Error::Sieve(r) => write!(f, "{}", r),
         }
     }
 }
@@ -47,6 +51,21 @@ impl std::error::Error for Error {}
 impl From<io::Error> for Error {
     fn from(e: io::Error) -> Self {
         Error::Io(e)
+    }
+}
+
+impl From<sieve::Rejection> for Error {
+    fn from(r: sieve::Rejection) -> Self {
+        Error::Sieve(r)
+    }
+}
+
+impl From<sieve::ScreenError> for Error {
+    fn from(e: sieve::ScreenError) -> Self {
+        match e {
+            sieve::ScreenError::Rejected(r) => Error::Sieve(r),
+            sieve::ScreenError::Io(e) => Error::Io(e),
+        }
     }
 }
 
@@ -426,10 +445,17 @@ impl FileMedium {
     }
 
     fn read_unlocked(&self) -> Result<String> {
-        match fs::read_to_string(&self.path) {
-            Ok(s) => Ok(s),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
-            Err(e) => Err(Error::Io(e)),
+        // The sieves (SIEVES.md): a medium is a shared surface, so its
+        // bytes are screened before anything parses them. Binary or
+        // non-conforming content is refused here — never parsed, never
+        // decoded — and an oversized medium is refused before it is read.
+        match sieve::screen_file(&self.path) {
+            Ok(bytes) => String::from_utf8(bytes)
+                .map_err(|e| Error::Medium(format!("medium passed the sieves but is not utf-8: {}", e))),
+            Err(sieve::ScreenError::Io(e)) if e.kind() == io::ErrorKind::NotFound => {
+                Ok(String::new())
+            }
+            Err(e) => Err(Error::from(e)),
         }
     }
 }
